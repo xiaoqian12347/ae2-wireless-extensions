@@ -14,7 +14,7 @@
 
 ## 开发
 
-使用 JDK 25 和 Cleanroom 0.7.4-alpha。Gradle 会下载并反混淆 AE2 UEL v0.56.7。
+使用 JDK 25 和 Cleanroom 0.7.4-alpha。
 
 ```powershell
 .\gradlew.bat runClient
