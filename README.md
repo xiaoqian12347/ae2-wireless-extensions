@@ -17,7 +17,6 @@
 使用 JDK 25 和 Cleanroom 0.7.4-alpha。Gradle 会下载并反混淆 AE2 UEL v0.56.7。
 
 ```powershell
-$env:JAVA_HOME = 'C:/Program Files/Java/jdk-25.0.2'
 .\gradlew.bat runClient
 .\gradlew.bat build
 ```
