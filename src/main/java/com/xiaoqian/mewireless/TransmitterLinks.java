@@ -21,6 +21,7 @@ import java.util.Set;
 import appeng.api.AEApi;
 import appeng.api.config.SecurityPermissions;
 import appeng.api.exceptions.FailedConnectionException;
+import appeng.api.implementations.parts.IPartCable;
 import appeng.api.networking.GridFlags;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridConnection;
@@ -31,6 +32,7 @@ import appeng.api.networking.energy.IEnergyGrid;
 import appeng.api.networking.pathing.ControllerState;
 import appeng.api.networking.pathing.IPathingGrid;
 import appeng.api.networking.security.ISecurityGrid;
+import appeng.api.parts.IPart;
 import appeng.api.parts.IPartHost;
 import appeng.api.util.AEPartLocation;
 import appeng.me.helpers.AENetworkProxy;
@@ -51,7 +53,7 @@ final class TransmitterLinks {
     private static final int QUEUE_RETRY_DELAY = 10;
 
     private final WirelessTransmitterTile tile;
-    private final Map<BlockPos, Boolean> targets = new LinkedHashMap<>();
+    private final Map<BlockPos, TargetKind> targets = new LinkedHashMap<>();
     private final Map<BlockPos, IGridConnection> live = new LinkedHashMap<>();
     private final Map<BlockPos, Boolean> pending = new LinkedHashMap<>();
     private final Map<BlockPos, Integer> nodeWaits = new LinkedHashMap<>();
@@ -88,25 +90,31 @@ final class TransmitterLinks {
     }
 
     boolean isManual(BlockPos pos) {
-        return Boolean.TRUE.equals(targets.get(pos));
+        TargetKind kind = targets.get(pos);
+        return kind != null && kind.manual;
     }
 
-    boolean toggle(BlockPos pos) {
-        if (targets.containsKey(pos)) {
+    boolean toggle(BlockPos pos, boolean cable) {
+        TargetKind previous = targets.get(pos);
+        if (previous != null && previous.cable == cable) {
             disconnect(pos);
             return true;
         }
         if (!inRange(pos) || !tile.getWorld().isBlockLoaded(pos)) {
             return false;
         }
-        TileEntity target = tile.getWorld().getTileEntity(pos);
-        IGridNode node = findDeviceNode(target);
+        TargetKind kind = cable ? TargetKind.MANUAL_CABLE : TargetKind.MANUAL;
+        IGridNode node = findTargetNode(tile.getWorld().getTileEntity(pos), kind);
         IGridNode source = tile.getActionableNode();
-        if (node == null || source == null || !canConnect(source, node)) {
+        if (node == null || source == null || !canConnect(source, node, kind)) {
             return false;
         }
-        targets.put(pos.toImmutable(), true);
-        pending.put(pos.toImmutable(), false);
+        if (previous != null) {
+            disconnect(pos);
+        }
+        BlockPos key = pos.toImmutable();
+        targets.put(key, kind);
+        pending.put(key, false);
         tile.markDirty();
         return true;
     }
@@ -166,8 +174,13 @@ final class TransmitterLinks {
             }
             for (Iterator<Map.Entry<BlockPos, IGridConnection>> it = live.entrySet().iterator(); it.hasNext();) {
                 Map.Entry<BlockPos, IGridConnection> entry = it.next();
-                if (!world.isBlockLoaded(entry.getKey()) || !sourceConnections.contains(entry.getValue())) {
-                    destroy(entry.getValue());
+                BlockPos pos = entry.getKey();
+                TargetKind kind = targets.get(pos);
+                IGridConnection connection = entry.getValue();
+                if (!world.isBlockLoaded(pos) || !sourceConnections.contains(connection)
+                        || (kind != null && kind.cable
+                        && findTargetNode(world.getTileEntity(pos), kind) != connection.getOtherSide(source))) {
+                    destroy(connection);
                     it.remove();
                     linkRevision++;
                 }
@@ -178,13 +191,14 @@ final class TransmitterLinks {
 
         long now = world.getTotalWorldTime();
         boolean removed = false;
-        for (Iterator<BlockPos> it = targets.keySet().iterator(); it.hasNext();) {
-            BlockPos pos = it.next();
+        for (Iterator<Map.Entry<BlockPos, TargetKind>> it = targets.entrySet().iterator(); it.hasNext();) {
+            Map.Entry<BlockPos, TargetKind> entry = it.next();
+            BlockPos pos = entry.getKey();
             if (live.containsKey(pos) || pending.containsKey(pos)
                     || now < retryAfter.getOrDefault(pos, 0L) || !world.isBlockLoaded(pos)) {
                 continue;
             }
-            if (!isCandidate(world.getTileEntity(pos))) {
+            if (!isTarget(world.getTileEntity(pos), entry.getValue())) {
                 it.remove();
                 pending.remove(pos);
                 nodeWaits.remove(pos);
@@ -217,7 +231,7 @@ final class TransmitterLinks {
                 }
                 for (TileEntity target : chunk.getTileEntityMap().values()) {
                     BlockPos pos = target.getPos();
-                    if (inRange(pos) && isCandidate(target) && !targets.containsKey(pos)) {
+                    if (inRange(pos) && !targets.containsKey(pos) && isDiscoverable(target)) {
                         candidates.add(pos.toImmutable());
                     }
                 }
@@ -274,9 +288,9 @@ final class TransmitterLinks {
     }
 
     private void addStartupTargets(WorldServer world, IGridNode input, boolean manual, int limit, List<BlockPos> ready) {
-        for (Map.Entry<BlockPos, Boolean> entry : targets.entrySet()) {
+        for (Map.Entry<BlockPos, TargetKind> entry : targets.entrySet()) {
             BlockPos pos = entry.getKey();
-            if (entry.getValue() == manual && startupTarget(world, input, pos) != null) {
+            if (entry.getValue().manual == manual && startupTarget(world, input, pos) != null) {
                 ready.add(pos);
                 if (ready.size() == limit) {
                     return;
@@ -286,11 +300,12 @@ final class TransmitterLinks {
     }
 
     private IGridNode startupTarget(WorldServer world, IGridNode input, BlockPos pos) {
-        if (live.containsKey(pos) || !inRange(pos) || !world.isBlockLoaded(pos)) {
+        TargetKind kind = targets.get(pos);
+        if (kind.cable || live.containsKey(pos) || !inRange(pos) || !world.isBlockLoaded(pos)) {
             return null;
         }
         IGridNode node = findDeviceNode(world.getTileEntity(pos));
-        return node != null && canConnect(input, node) && isIsolatedTarget(node)
+        return node != null && canConnect(input, node, kind) && isIsolatedTarget(node)
                 && mayBuild(input.getGrid().getCache(ISecurityGrid.class), node) ? node : null;
     }
 
@@ -504,7 +519,11 @@ final class TransmitterLinks {
                 continue;
             }
             TileEntity target = world.getTileEntity(pos);
-            if (!isCandidate(target)) {
+            TargetKind kind = targets.get(pos);
+            if (kind == null) {
+                kind = automaticTarget(target);
+            }
+            if (kind == null || !isTarget(target, kind)) {
                 it.remove();
                 nodeWaits.remove(pos);
                 retryAfter.remove(pos);
@@ -514,7 +533,7 @@ final class TransmitterLinks {
                 }
                 continue;
             }
-            IGridNode node = findDeviceNode(target);
+            IGridNode node = findTargetNode(target, kind);
             if (node == null || node.getGrid() == null) {
                 if (nodeWaits.merge(pos, 1, Integer::sum) >= 8) {
                     it.remove();
@@ -523,13 +542,13 @@ final class TransmitterLinks {
                 }
                 continue;
             }
-            if ((recovering && !TransmitterGridCache.canRecover(node)) || !canConnect(source, node)) {
+            if ((recovering && !TransmitterGridCache.canRecover(node)) || !canConnect(source, node, kind)) {
                 it.remove();
                 nodeWaits.remove(pos);
                 retryLater(pos, now);
                 continue;
             }
-            boolean batchable = plan.path != null && isIsolatedTarget(node)
+            boolean batchable = !kind.cable && plan.path != null && isIsolatedTarget(node)
                     && mayBuild(grid.getCache(ISecurityGrid.class), node);
             if (round.hasPreferredTransmitter(plan, pos)) {
                 continue;
@@ -556,7 +575,7 @@ final class TransmitterLinks {
             shedDemand.remove(pos);
             retryAfter.remove(pos);
             nextConnectAt = now + 2;
-            if (targets.putIfAbsent(pos, false) == null) {
+            if (targets.putIfAbsent(pos, kind) == null) {
                 tile.markDirty();
             }
             if (!batchable) {
@@ -603,48 +622,37 @@ final class TransmitterLinks {
         }
     }
 
-    boolean trimToLimit(int limit) {
+    boolean trimOne(int limit) {
         IGridNode source = linkSource();
-        IGrid grid = source == null ? null : source.getGrid();
-        if (grid == null || live.isEmpty()) {
+        if (source == null || source.getGrid() == null) {
             return false;
         }
-        if (!grid.<TransmitterGridCache>getCache(TransmitterGridCache.class).canEdit()) {
-            return true;
-        }
-
         Map<BlockPos, Integer> usage = linkChannels(source);
-        int excess = committedChannels - limit;
-        if (excess <= 0) {
+        if (committedChannels <= limit) {
             return false;
         }
 
-        Deque<Map.Entry<BlockPos, Integer>> candidates = new ArrayDeque<>();
-        Deque<Map.Entry<BlockPos, Integer>> manual = new ArrayDeque<>();
+        BlockPos latestAutomatic = null;
+        BlockPos latestManual = null;
         for (Map.Entry<BlockPos, Integer> entry : usage.entrySet()) {
             if (entry.getValue() > 0) {
-                (isManual(entry.getKey()) ? manual : candidates).addFirst(entry);
+                BlockPos pos = entry.getKey();
+                if (isManual(pos)) {
+                    latestManual = pos;
+                } else {
+                    latestAutomatic = pos;
+                }
             }
         }
-        candidates.addAll(manual);
 
-        int maxEdits = TransmitterConfig.maxEditsPerTick();
-        List<Map.Entry<BlockPos, Integer>> batch = new ArrayList<>();
-        while (excess > 0 && batch.size() < maxEdits && !candidates.isEmpty()) {
-            Map.Entry<BlockPos, Integer> entry = candidates.removeFirst();
-            batch.add(entry);
-            excess -= entry.getValue();
-        }
-        if (!TransmitterDiscovery.tryReserveAutomaticEdits(batch.size())) {
+        if (!TransmitterGridCache.tryReserveEdit(source.getGrid())) {
             return true;
         }
 
-        for (Map.Entry<BlockPos, Integer> entry : batch) {
-            shedDemand.put(entry.getKey(), entry.getValue());
-            removeLive(entry.getKey());
-        }
-        TransmitterGridCache.deferEdits(grid);
-        TransmitterGridCache.awaitRouting(grid);
+        BlockPos pos = latestAutomatic != null ? latestAutomatic : latestManual;
+        shedDemand.put(pos, usage.get(pos));
+        removeLive(pos);
+        TransmitterGridCache.deferEdits(source.getGrid());
         return true;
     }
 
@@ -736,6 +744,52 @@ final class TransmitterLinks {
                 && target instanceof IGridHost && !(target instanceof IPartHost);
     }
 
+    static boolean isDiscoverable(TileEntity target) {
+        return automaticTarget(target) != null;
+    }
+
+    private static TargetKind automaticTarget(TileEntity target) {
+        if (isCandidate(target)) {
+            return TargetKind.AUTOMATIC;
+        }
+        return findCable(target) == null ? null : TargetKind.AUTOMATIC_CABLE;
+    }
+
+    private enum TargetKind {
+        AUTOMATIC(false, false),
+        MANUAL(true, false),
+        AUTOMATIC_CABLE(false, true),
+        MANUAL_CABLE(true, true);
+
+        final boolean manual;
+        final boolean cable;
+
+        TargetKind(boolean manual, boolean cable) {
+            this.manual = manual;
+            this.cable = cable;
+        }
+    }
+
+    private static boolean isTarget(TileEntity target, TargetKind kind) {
+        return kind.cable ? findCable(target) != null : isCandidate(target);
+    }
+
+    private static IPartCable findCable(TileEntity target) {
+        if (!(target instanceof IPartHost) || target.isInvalid()) {
+            return null;
+        }
+        IPart center = ((IPartHost) target).getPart(AEPartLocation.INTERNAL);
+        return center instanceof IPartCable ? (IPartCable) center : null;
+    }
+
+    private static IGridNode findTargetNode(TileEntity target, TargetKind kind) {
+        if (!kind.cable) {
+            return findDeviceNode(target);
+        }
+        IPartCable cable = findCable(target);
+        return cable == null ? null : cable.getGridNode();
+    }
+
     private static IGridNode findDeviceNode(TileEntity target) {
         if (!isCandidate(target)) {
             return null;
@@ -750,11 +804,12 @@ final class TransmitterLinks {
         return null;
     }
 
-    private static boolean canConnect(IGridNode source, IGridNode target) {
+    private static boolean canConnect(IGridNode source, IGridNode target, TargetKind kind) {
         IGrid sourceGrid = source.getGrid();
         IGrid targetGrid = target.getGrid();
         if (sourceGrid == null || targetGrid == null || sourceGrid == targetGrid
-                || targetGrid.<IPathingGrid>getCache(IPathingGrid.class).getControllerState() != ControllerState.NO_CONTROLLER) {
+                || targetGrid.<IPathingGrid>getCache(IPathingGrid.class).getControllerState() != ControllerState.NO_CONTROLLER
+                || (kind.cable && !targetGrid.getMachines(TileController.class).isEmpty())) {
             return false;
         }
         ISecurityGrid security = targetGrid.getCache(ISecurityGrid.class);
@@ -828,16 +883,26 @@ final class TransmitterLinks {
         NBTTagList saved = nbt.getTagList("Targets", Constants.NBT.TAG_COMPOUND);
         for (int i = 0; i < saved.tagCount(); i++) {
             NBTTagCompound entry = saved.getCompoundTagAt(i);
-            targets.put(BlockPos.fromLong(entry.getLong("Pos")), entry.getBoolean("Manual"));
+            if (!entry.hasKey("Pos", Constants.NBT.TAG_LONG) || entry.hasKey("Side")) {
+                continue;
+            }
+            boolean manual = entry.getBoolean("Manual");
+            TargetKind kind = entry.getBoolean("Cable")
+                    ? (manual ? TargetKind.MANUAL_CABLE : TargetKind.AUTOMATIC_CABLE)
+                    : (manual ? TargetKind.MANUAL : TargetKind.AUTOMATIC);
+            targets.put(BlockPos.fromLong(entry.getLong("Pos")), kind);
         }
     }
 
     void write(NBTTagCompound nbt) {
         NBTTagList saved = new NBTTagList();
-        targets.forEach((pos, manual) -> {
+        targets.forEach((pos, kind) -> {
             NBTTagCompound entry = new NBTTagCompound();
             entry.setLong("Pos", pos.toLong());
-            entry.setBoolean("Manual", manual);
+            entry.setBoolean("Manual", kind.manual);
+            if (kind.cable) {
+                entry.setBoolean("Cable", true);
+            }
             saved.appendTag(entry);
         });
         nbt.setTag("Targets", saved);

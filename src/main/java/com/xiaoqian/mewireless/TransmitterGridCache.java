@@ -7,6 +7,7 @@ package com.xiaoqian.mewireless;
 
 import java.lang.ref.WeakReference;
 
+import appeng.api.implementations.parts.IPartCable;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridCache;
 import appeng.api.networking.IGridHost;
@@ -17,6 +18,7 @@ import appeng.api.networking.events.MENetworkControllerChange;
 import appeng.api.networking.events.MENetworkEventSubscribe;
 import appeng.api.networking.pathing.ControllerState;
 import appeng.api.networking.pathing.IPathingGrid;
+import appeng.api.util.DimensionalCoord;
 import com.xiaoqian.mewireless.mixin.PathGridCacheAccessor;
 import net.minecraft.tileentity.TileEntity;
 
@@ -73,6 +75,16 @@ public final class TransmitterGridCache implements IGridCache {
 
     void prioritizeConnection(WirelessTransmitterTile tile) {
         nextConnection = new WeakReference<>(tile);
+    }
+
+    static boolean tryReserveEdit(IGrid grid) {
+        TransmitterGridCache cache = grid.getCache(TransmitterGridCache.class);
+        long now = TransmitterDiscovery.getServerTick();
+        if (!cache.canEdit() || !TransmitterDiscovery.tryReserveAutomaticEdit()) {
+            return false;
+        }
+        cache.nextWirelessEdit = now + 2;
+        return true;
     }
 
     static void deferEdits(IGrid grid) {
@@ -136,7 +148,6 @@ public final class TransmitterGridCache implements IGridCache {
 
     @MENetworkEventSubscribe
     public void onRoutingChange(MENetworkBootingStatusChange event) {
-        // AE2 UEL sends this event when routing starts and again when it finishes.
         routing = !routing;
         routingRevision++;
         if (recheckIn > 0) {
@@ -158,6 +169,9 @@ public final class TransmitterGridCache implements IGridCache {
                 if (TransmitterLinks.isCandidate(device) && !node.isActive()) {
                     TransmitterDiscovery.deviceChanged(device.getWorld(), device.getPos(), true);
                 }
+            } else if (machine instanceof IPartCable && !node.isActive()) {
+                DimensionalCoord location = node.getGridBlock().getLocation();
+                TransmitterDiscovery.deviceChanged(location.getWorld(), location.getPos(), true);
             }
         }
     }

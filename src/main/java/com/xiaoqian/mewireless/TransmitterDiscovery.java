@@ -54,14 +54,10 @@ public final class TransmitterDiscovery {
     }
 
     static boolean tryReserveAutomaticEdit() {
-        return tryReserveAutomaticEdits(1);
-    }
-
-    static boolean tryReserveAutomaticEdits(int count) {
-        if (count > remainingAutomaticEdits()) {
+        if (!hasAutomaticEditBudget()) {
             return false;
         }
-        automaticEdits += count;
+        automaticEdits++;
         return true;
     }
 
@@ -109,7 +105,7 @@ public final class TransmitterDiscovery {
             return;
         }
 
-        if (!world.isBlockLoaded(pos) || !TransmitterLinks.isCandidate(world.getTileEntity(pos))) {
+        if (!world.isBlockLoaded(pos) || !TransmitterLinks.isDiscoverable(world.getTileEntity(pos))) {
             return;
         }
 

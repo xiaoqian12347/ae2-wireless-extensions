@@ -7,6 +7,11 @@ package com.xiaoqian.mewireless;
 
 import javax.annotation.Nullable;
 
+import appeng.api.implementations.parts.IPartCable;
+import appeng.api.parts.IPartHost;
+import appeng.api.parts.SelectedPart;
+import appeng.api.util.AEPartLocation;
+
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -16,6 +21,7 @@ import net.minecraft.util.EnumActionResult;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.world.World;
 
@@ -76,7 +82,14 @@ final class ChannelBindingCardItem extends Item {
                 TileEntity emitter = world.getTileEntity(emitterPos);
                 if (emitter instanceof WirelessTransmitterTile
                         && ((WirelessTransmitterTile) emitter).canEdit(player)) {
-                    linked = ((WirelessTransmitterTile) emitter).links().toggle(target);
+                    TransmitterLinks links = ((WirelessTransmitterTile) emitter).links();
+                    if (tile instanceof IPartHost) {
+                        SelectedPart hit = ((IPartHost) tile).selectPart(new Vec3d(hitX, hitY, hitZ));
+                        linked = hit != null && hit.side == AEPartLocation.INTERNAL && hit.part instanceof IPartCable
+                                && links.toggle(target, true);
+                    } else {
+                        linked = links.toggle(target, false);
+                    }
                 }
             }
             message(player, linked ? "updated" : "invalid");
