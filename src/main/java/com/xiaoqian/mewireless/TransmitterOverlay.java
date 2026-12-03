@@ -32,13 +32,14 @@ import org.lwjgl.opengl.GL14;
 @Mod.EventBusSubscriber(modid = MEWireless.MOD_ID, value = Side.CLIENT)
 public final class TransmitterOverlay {
 
-    private static final int RANGE_EDGE = 0x83B19AF2;
-    private static final int RANGE_CORNER = 0xE4D7C5FF;
-    private static final int RANGE_OCCLUDED = 0x3AB19AF2;
+    private static final double RANGE_EDGE_HALF_WIDTH = 1.0 / 48.0;
     private static final int LINK_HALO = 0x522AD9D4;
     private static final int LINK_CORE = 0xEEB8FFFA;
     private static final int LINK_OCCLUDED = 0x4B70EFDF;
-    private static final double MARKER_SIZE = 0.15;
+    private static final int MARKER_COLOR = 0xFFFF3D48;
+    private static final int MARKER_SEGMENTS = 16;
+    private static final double[] MARKER_COS = new double[MARKER_SEGMENTS];
+    private static final double[] MARKER_SIN = new double[MARKER_SEGMENTS];
     private static final int HIGHLIGHT_COLOR = 0xFFFFE064;
     private static final int HIGHLIGHT_SHADOW = 0xFA392510;
 
@@ -51,6 +52,14 @@ public final class TransmitterOverlay {
     private static WorldClient highlightWorld;
     private static BlockPos highlightTarget;
     private static long highlightEnds;
+
+    static {
+        for (int i = 0; i < MARKER_SEGMENTS; i++) {
+            double angle = i * (Math.PI * 2.0 / MARKER_SEGMENTS);
+            MARKER_COS[i] = Math.cos(angle);
+            MARKER_SIN[i] = Math.sin(angle);
+        }
+    }
 
     private TransmitterOverlay() {
     }
@@ -164,6 +173,7 @@ public final class TransmitterOverlay {
         boolean lighting = GL11.glIsEnabled(GL11.GL_LIGHTING);
         boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
         boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean cull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean writeDepth = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         int depthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
         int srcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
@@ -215,6 +225,9 @@ public final class TransmitterOverlay {
             } else {
                 GlStateManager.disableDepth();
             }
+            if (cull) {
+                GlStateManager.enableCull();
+            }
             if (!blend) {
                 GlStateManager.disableBlend();
             }
@@ -230,23 +243,19 @@ public final class TransmitterOverlay {
     private static void drawWirelessOverlay(Tessellator tessellator, BufferBuilder buffer,
                                             double cameraX, double cameraY, double cameraZ,
                                             double yaw, double pitch, boolean renderRange) {
-        BlockPos origin = renderRange ? RANGE.tile.getPos() : BlockPos.ORIGIN;
-        int radius = RANGE.radius;
-        double minX = origin.getX() - radius - cameraX;
-        double minY = origin.getY() - radius - cameraY;
-        double minZ = origin.getZ() - radius - cameraZ;
-        double size = radius * 2 + 1;
-        double maxX = minX + size;
-        double maxY = minY + size;
-        double maxZ = minZ + size;
-
         GlStateManager.enableDepth();
+        GlStateManager.disableCull();
+        if (renderRange) {
+            GlStateManager.depthFunc(GL11.GL_LEQUAL);
+            drawRangeOutline(tessellator, buffer, cameraX, cameraY, cameraZ);
+        }
+        if (RANGE.visibleLinkCount == 0 && CARD.visibleLinkCount == 0) {
+            return;
+        }
+
         GlStateManager.depthFunc(GL11.GL_GREATER);
         GlStateManager.glLineWidth(2.5F);
         buffer.begin(GL11.GL_LINES, DefaultVertexFormats.POSITION_COLOR);
-        if (renderRange) {
-            box(buffer, minX, minY, minZ, maxX, maxY, maxZ, RANGE_OCCLUDED);
-        }
         RANGE.drawLinks(buffer, cameraX, cameraY, cameraZ, LINK_OCCLUDED);
         CARD.drawLinks(buffer, cameraX, cameraY, cameraZ, LINK_OCCLUDED);
         tessellator.draw();
@@ -254,38 +263,54 @@ public final class TransmitterOverlay {
         GlStateManager.depthFunc(GL11.GL_LEQUAL);
         GlStateManager.glLineWidth(6.0F);
         buffer.begin(GL11.GL_LINES, DefaultVertexFormats.POSITION_COLOR);
-        if (renderRange) {
-            drawCorners(buffer, minX, minY, minZ, maxX, maxY, maxZ, Math.min(2.5, size * 0.16));
-        }
         RANGE.drawLinks(buffer, cameraX, cameraY, cameraZ, LINK_HALO);
         CARD.drawLinks(buffer, cameraX, cameraY, cameraZ, LINK_HALO);
         tessellator.draw();
 
         GlStateManager.glLineWidth(3.5F);
         buffer.begin(GL11.GL_LINES, DefaultVertexFormats.POSITION_COLOR);
-        if (renderRange) {
-            box(buffer, minX, minY, minZ, maxX, maxY, maxZ, RANGE_EDGE);
-        }
         RANGE.drawLinks(buffer, cameraX, cameraY, cameraZ, LINK_CORE);
         CARD.drawLinks(buffer, cameraX, cameraY, cameraZ, LINK_CORE);
+        tessellator.draw();
+
+        GlStateManager.disableDepth();
+        buffer.begin(GL11.GL_TRIANGLES, DefaultVertexFormats.POSITION_COLOR);
         RANGE.drawMarkers(buffer, cameraX, cameraY, cameraZ, yaw, pitch);
         CARD.drawMarkers(buffer, cameraX, cameraY, cameraZ, yaw, pitch);
         tessellator.draw();
     }
 
-    private static void drawCorners(BufferBuilder buffer, double minX, double minY, double minZ,
-                                    double maxX, double maxY, double maxZ, double length) {
-        for (int corner = 0; corner < 8; corner++) {
-            boolean upperX = (corner & 1) != 0;
-            boolean upperY = (corner & 2) != 0;
-            boolean upperZ = (corner & 4) != 0;
-            double x = upperX ? maxX : minX;
-            double y = upperY ? maxY : minY;
-            double z = upperZ ? maxZ : minZ;
-            edge(buffer, x, y, z, x + (upperX ? -length : length), y, z, RANGE_CORNER);
-            edge(buffer, x, y, z, x, y + (upperY ? -length : length), z, RANGE_CORNER);
-            edge(buffer, x, y, z, x, y, z + (upperZ ? -length : length), RANGE_CORNER);
+    private static void drawRangeOutline(Tessellator tessellator, BufferBuilder buffer,
+                                         double cameraX, double cameraY, double cameraZ) {
+        BlockPos origin = RANGE.tile.getPos();
+        int radius = RANGE.radius;
+        double minX = origin.getX() - radius - cameraX;
+        double minY = origin.getY() - radius - cameraY;
+        double minZ = origin.getZ() - radius - cameraZ;
+        int sideLength = radius * 2 + 1;
+        double maxX = minX + sideLength;
+        double maxY = minY + sideLength;
+        double maxZ = minZ + sideLength;
+
+        buffer.begin(GL11.GL_TRIANGLE_STRIP, DefaultVertexFormats.POSITION_COLOR);
+        for (int pair = 0; pair < 4; pair++) {
+            boolean highFirst = (pair & 1) != 0;
+            boolean highSecond = (pair & 2) != 0;
+            double x = highFirst ? maxX : minX;
+            double y = highSecond ? maxY : minY;
+            double z = highSecond ? maxZ : minZ;
+            rangeBeam(buffer, minX, y, highFirst ? maxZ : minZ, maxX, y, highFirst ? maxZ : minZ);
+            rangeBeam(buffer, x, minY, z, x, maxY, z);
+            rangeBeam(buffer, x, y, minZ, x, y, maxZ);
         }
+        tessellator.draw();
+    }
+
+    private static void rangeBeam(BufferBuilder buffer, double x1, double y1, double z1,
+                                  double x2, double y2, double z2) {
+        double half = RANGE_EDGE_HALF_WIDTH;
+        RenderGlobal.addChainedFilledBoxVertices(buffer, x1 - half, y1 - half, z1 - half,
+                x2 + half, y2 + half, z2 + half, 128 / 255.0F, 1.0F, 170 / 255.0F, 0.95F);
     }
 
     private static void box(BufferBuilder buffer, double x1, double y1, double z1,
@@ -308,12 +333,12 @@ public final class TransmitterOverlay {
 
     private static void edge(BufferBuilder buffer, double x1, double y1, double z1,
                              double x2, double y2, double z2, int color) {
-        int alpha = color >>> 24;
-        int red = color >> 16 & 255;
-        int green = color >> 8 & 255;
-        int blue = color & 255;
-        buffer.pos(x1, y1, z1).color(red, green, blue, alpha).endVertex();
-        buffer.pos(x2, y2, z2).color(red, green, blue, alpha).endVertex();
+        vertex(buffer, x1, y1, z1, color);
+        vertex(buffer, x2, y2, z2, color);
+    }
+
+    private static void vertex(BufferBuilder buffer, double x, double y, double z, int color) {
+        buffer.pos(x, y, z).color(color >> 16 & 255, color >> 8 & 255, color & 255, color >>> 24).endVertex();
     }
 
     private static final class Overlay {
@@ -388,7 +413,7 @@ public final class TransmitterOverlay {
             for (int i = 0; i < visibleLinkCount; i++) {
                 BlockPos target = visibleLinks[i];
                 edge(buffer, startX, startY, startZ, target.getX() + 0.5 - cameraX,
-                        target.getY() + 1.15 - cameraY, target.getZ() + 0.5 - cameraZ, color);
+                        target.getY() + 0.5 - cameraY, target.getZ() + 0.5 - cameraZ, color);
             }
         }
 
@@ -397,21 +422,36 @@ public final class TransmitterOverlay {
             if (visibleLinkCount == 0) {
                 return;
             }
-            double rightX = Math.cos(yaw) * MARKER_SIZE;
-            double rightZ = Math.sin(yaw) * MARKER_SIZE;
-            double upX = -Math.sin(yaw) * Math.sin(pitch) * MARKER_SIZE;
-            double upY = Math.cos(pitch) * MARKER_SIZE;
-            double upZ = Math.cos(yaw) * Math.sin(pitch) * MARKER_SIZE;
+            double rightX = Math.cos(yaw);
+            double rightZ = Math.sin(yaw);
+            double sinPitch = Math.sin(pitch);
+            double upX = -rightZ * sinPitch;
+            double upY = Math.cos(pitch);
+            double upZ = rightX * sinPitch;
 
             for (int i = 0; i < visibleLinkCount; i++) {
                 BlockPos target = visibleLinks[i];
                 double x = target.getX() + 0.5 - cameraX;
-                double y = target.getY() + 1.15 - cameraY;
+                double y = target.getY() + 0.5 - cameraY;
                 double z = target.getZ() + 0.5 - cameraZ;
-                edge(buffer, x + upX, y + upY, z + upZ, x + rightX, y, z + rightZ, LINK_CORE);
-                edge(buffer, x + rightX, y, z + rightZ, x - upX, y - upY, z - upZ, LINK_CORE);
-                edge(buffer, x - upX, y - upY, z - upZ, x - rightX, y, z - rightZ, LINK_CORE);
-                edge(buffer, x - rightX, y, z - rightZ, x + upX, y + upY, z + upZ, LINK_CORE);
+                double radius = MathHelper.clamp(Math.sqrt(x * x + y * y + z * z) * 0.008, 0.065, 0.2);
+                double previousX = x + radius * rightX;
+                double previousY = y;
+                double previousZ = z + radius * rightZ;
+                for (int segment = 1; segment <= MARKER_SEGMENTS; segment++) {
+                    int index = segment % MARKER_SEGMENTS;
+                    double across = radius * MARKER_COS[index];
+                    double up = radius * MARKER_SIN[index];
+                    double nextX = x + across * rightX + up * upX;
+                    double nextY = y + up * upY;
+                    double nextZ = z + across * rightZ + up * upZ;
+                    vertex(buffer, x, y, z, MARKER_COLOR);
+                    vertex(buffer, previousX, previousY, previousZ, MARKER_COLOR);
+                    vertex(buffer, nextX, nextY, nextZ, MARKER_COLOR);
+                    previousX = nextX;
+                    previousY = nextY;
+                    previousZ = nextZ;
+                }
             }
         }
     }
