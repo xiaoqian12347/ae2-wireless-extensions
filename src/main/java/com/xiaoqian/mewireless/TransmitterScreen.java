@@ -11,10 +11,13 @@ import java.util.Map;
 
 import com.xiaoqian.mewireless.TransmitterContainer.Setting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.audio.PositionedSoundRecord;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.resources.I18n;
+import net.minecraft.init.SoundEvents;
+import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.util.ResourceLocation;
@@ -34,6 +37,8 @@ final class TransmitterScreen extends GuiContainer {
     private static final int PANEL_COLOR = 0xFFC9CAD3;
     private static final int SECONDARY = 0x51536B;
     private static final int ACCENT = 0x564583;
+    private static final int ROW_HOVER = 0xFFCECFDF;
+    private static final int ROW_SELECTED = 0xFFE7E0F1;
     private static final int UI_WIDTH = 176;
     private static final int UI_HEIGHT = 222;
     private static final int SETTING_COUNT = Setting.values().length;
@@ -46,6 +51,15 @@ final class TransmitterScreen extends GuiContainer {
     private static final int FIRST_ROW = OPEN_BANDS + 6;
     private static final int OVERLAY = FIRST_ROW + TransmitterPackets.ROWS;
     private static final int RESCAN = OVERLAY + 1;
+    private static final int ROW_TOP = 43;
+    private static final int ROW_HEIGHT = 14;
+    private static final int ROW_STEP = 15;
+    private static final int ROW_LEFT = 9;
+    private static final int ROW_TEXT_X = 12;
+    private static final int CONNECTION_ROW_RIGHT = 123;
+    private static final int BAND_ROW_RIGHT = 167;
+    private static final int UNLINK_X = 124;
+    private static final int UNLINK_WIDTH = 42;
 
     private enum Page { MAIN, BANDS, CONNECTIONS }
 
@@ -53,7 +67,7 @@ final class TransmitterScreen extends GuiContainer {
     private final BlockPos origin;
     private PanelButton overlay;
     private boolean overlayPressed;
-    private BlockPos lastCoordinate;
+    private TransmitterTarget lastCoordinate;
     private long lastCoordinateClick;
     private int requestedPage = -1;
     private final Map<Setting, PanelButton> settings = new EnumMap<>(Setting.class);
@@ -84,11 +98,12 @@ final class TransmitterScreen extends GuiContainer {
             previous = addControl(PREVIOUS, 9, 110, 16, 15, "<");
             next = addControl(NEXT, 65, 110, 16, 15, ">");
             addControl(BACK, 113, 110, 51, 15, I18n.format(KEY + "back"));
-            for (int i = 0; i < rows.length; i++) {
-                int y = 43 + i * 15;
-                rows[i] = page == Page.BANDS
-                        ? addControl(FIRST_ROW + i, 10, y, 156, 14, "")
-                        : addControl(FIRST_ROW + i, 116, y, 50, 14, I18n.format(KEY + "disconnect"));
+            if (page == Page.CONNECTIONS) {
+                for (int i = 0; i < rows.length; i++) {
+                    int y = ROW_TOP + i * ROW_STEP;
+                    rows[i] = addControl(FIRST_ROW + i, UNLINK_X, y, UNLINK_WIDTH, ROW_HEIGHT,
+                            I18n.format(KEY + "disconnect"));
+                }
             }
             return;
         }
@@ -127,7 +142,7 @@ final class TransmitterScreen extends GuiContainer {
             clearBand.enabled = editable && band;
             rescan.enabled = editable;
             boolean canSubtract = editable && channels > 0;
-            boolean canAdd = editable && channels < Math.min(data.getInteger("Capacity"), WirelessTransmitterTile.MAX_CHANNELS);
+            boolean canAdd = editable && channels < Math.min(data.getInteger("InputCapacity"), WirelessTransmitterTile.MAX_CHANNELS);
             settings.get(Setting.CHANNELS_MINUS_TEN).enabled = canSubtract;
             settings.get(Setting.CHANNELS_MINUS_ONE).enabled = canSubtract;
             settings.get(Setting.CHANNELS_PLUS_ONE).enabled = canAdd;
@@ -144,15 +159,12 @@ final class TransmitterScreen extends GuiContainer {
             NBTTagList entries = getRows();
             previous.enabled = matching && data.getInteger("Page") > 0;
             next.enabled = matching && data.getInteger("Page") + 1 < data.getInteger("Pages");
-            for (int i = 0; i < rows.length; i++) {
-                PanelButton button = rows[i];
-                button.visible = i < entries.tagCount();
-                button.enabled = data.getBoolean("Editable");
-                if (button.visible && page == Page.BANDS) {
-                    NBTTagCompound entry = entries.getCompoundTagAt(i);
-                    button.selected = data.hasUniqueId("Band")
-                            && data.getUniqueId("Band").equals(entry.getUniqueId("Band"));
-                    button.displayString = fontRenderer.trimStringToWidth(entry.getString("Name"), 148);
+            if (page == Page.CONNECTIONS) {
+                for (int i = 0; i < rows.length; i++) {
+                    PanelButton button = rows[i];
+                    button.visible = i < entries.tagCount()
+                            && TransmitterTarget.read(entries.getCompoundTagAt(i), "Target") != null;
+                    button.enabled = data.getBoolean("Editable");
                 }
             }
         }
@@ -165,9 +177,10 @@ final class TransmitterScreen extends GuiContainer {
         if (overlay.mousePressed(mc, mouseX, mouseY)) {
             drawHoveringText(I18n.format(KEY + (overlay.selected ? "hide_overlay" : "show_overlay")),
                     mouseX, mouseY);
-        }
-        if (page == Page.MAIN && !overlay.mousePressed(mc, mouseX, mouseY)) {
+        } else if (page == Page.MAIN) {
             drawMainTooltips(mouseX, mouseY);
+        } else if (page == Page.CONNECTIONS) {
+            drawConnectionTooltip(mouseX, mouseY);
         }
     }
 
@@ -177,6 +190,56 @@ final class TransmitterScreen extends GuiContainer {
         } else if (connections.isMouseOver()) {
             drawHoveringText(I18n.format(KEY + "connections"), mouseX, mouseY);
         }
+    }
+
+    private void drawConnectionTooltip(int mouseX, int mouseY) {
+        NBTTagList entries = getRows();
+        int index = connectionRowAt(mouseX - guiLeft, mouseY - guiTop, entries);
+        if (index < 0) {
+            return;
+        }
+        NBTTagCompound entry = entries.getCompoundTagAt(index);
+        TransmitterTarget target = TransmitterTarget.read(entry, "Target");
+        if (target == null) {
+            return;
+        }
+
+        int padding = 4;
+        int margin = 2;
+        int maxTextWidth = Math.max(0, width - 2 * (padding + margin));
+        String first = fontRenderer.trimStringToWidth(I18n.format(KEY + "coordinates", coordinates(target.pos)), maxTextWidth);
+        String second = fontRenderer.trimStringToWidth(I18n.format(KEY + "connection_channels", entry.getInteger("Used")), maxTextWidth);
+        int tooltipWidth = Math.max(fontRenderer.getStringWidth(first), fontRenderer.getStringWidth(second)) + padding * 2;
+        int lineStep = fontRenderer.FONT_HEIGHT + 3;
+        int tooltipHeight = lineStep + fontRenderer.FONT_HEIGHT + padding * 2;
+        int x = mouseX + 10;
+        if (x + tooltipWidth > width - margin) {
+            x = mouseX - tooltipWidth - 10;
+        }
+        x = Math.max(margin, Math.min(x, width - margin - tooltipWidth));
+        int y = mouseY + 8;
+        if (y + tooltipHeight > height - margin) {
+            y = mouseY - tooltipHeight - 8;
+        }
+        y = Math.max(margin, Math.min(y, height - margin - tooltipHeight));
+
+        GlStateManager.disableLighting();
+        GlStateManager.disableDepth();
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        drawRect(x, y, x + tooltipWidth, y + tooltipHeight, 0xFF100010);
+        int border = 0xBF5000FF;
+        drawRect(x, y, x + tooltipWidth, y + 1, border);
+        drawRect(x, y + tooltipHeight - 1, x + tooltipWidth, y + tooltipHeight, border);
+        drawRect(x, y + 1, x + 1, y + tooltipHeight - 1, border);
+        drawRect(x + tooltipWidth - 1, y + 1, x + tooltipWidth, y + tooltipHeight - 1, border);
+        fontRenderer.drawString(first, x + padding, y + padding, 0xFFDCDCDC);
+        fontRenderer.drawString(second, x + padding, y + padding + lineStep, 0xFFB48CFF);
+        GlStateManager.enableDepth();
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+    }
+
+    private static String coordinates(BlockPos pos) {
+        return pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
     }
 
     private void drawOverlayIcon() {
@@ -227,11 +290,11 @@ final class TransmitterScreen extends GuiContainer {
                         break;
                     }
                     NBTTagCompound row = entries.getCompoundTagAt(index);
-                    if (page == Page.BANDS) {
-                        TransmitterPackets.selectBand(menu.windowId, row.getUniqueId("Band"));
-                        pendingPage = Page.MAIN;
-                    } else if (page == Page.CONNECTIONS) {
-                        TransmitterPackets.disconnect(menu.windowId, BlockPos.fromLong(row.getLong("Target")));
+                    if (page == Page.CONNECTIONS) {
+                        TransmitterTarget target = TransmitterTarget.read(row, "Target");
+                        if (target != null) {
+                            TransmitterPackets.disconnect(menu.windowId, target);
+                        }
                     }
                 }
                 break;
@@ -262,6 +325,19 @@ final class TransmitterScreen extends GuiContainer {
                 && mouseY >= guiTop + 22 && mouseY < guiTop + 38) {
             pendingPage = Page.BANDS;
         }
+        if (mouseButton == 0 && page == Page.BANDS && menu.getSnapshot().getBoolean("Editable")) {
+            NBTTagList entries = getRows();
+            int index = listRowAt(mouseX - guiLeft, mouseY - guiTop, BAND_ROW_RIGHT, entries);
+            if (index >= 0) {
+                NBTTagCompound row = entries.getCompoundTagAt(index);
+                if (row.hasUniqueId("Band")) {
+                    mc.getSoundHandler().playSound(PositionedSoundRecord.getMasterRecord(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+                    TransmitterPackets.selectBand(menu.windowId, row.getUniqueId("Band"));
+                    showPage(Page.MAIN);
+                    return;
+                }
+            }
+        }
         if (mouseButton == 0 && page == Page.CONNECTIONS
                 && highlightCoordinate(mouseX - guiLeft, mouseY - guiTop)) {
             mc.player.closeScreen();
@@ -277,15 +353,16 @@ final class TransmitterScreen extends GuiContainer {
 
     private boolean highlightCoordinate(int x, int y) {
         NBTTagList entries = getRows();
-        if (x < 10 || x >= 115 || y < 43 || (y - 43) / 15 >= entries.tagCount()) {
+        int index = connectionRowAt(x, y, entries);
+        if (index < 0) {
             lastCoordinate = null;
             return false;
         }
 
-        BlockPos target = BlockPos.fromLong(entries.getCompoundTagAt((y - 43) / 15).getLong("Target"));
+        TransmitterTarget target = TransmitterTarget.read(entries.getCompoundTagAt(index), "Target");
         long now = System.nanoTime();
-        if (target.equals(lastCoordinate) && now - lastCoordinateClick <= 400_000_000L) {
-            TransmitterOverlay.highlight(target);
+        if (target != null && target.equals(lastCoordinate) && now - lastCoordinateClick <= 400_000_000L) {
+            TransmitterOverlay.highlight(target.pos);
             lastCoordinate = null;
             return true;
         }
@@ -293,6 +370,19 @@ final class TransmitterScreen extends GuiContainer {
         lastCoordinate = target;
         lastCoordinateClick = now;
         return false;
+    }
+
+    private static int connectionRowAt(int x, int y, NBTTagList entries) {
+        return listRowAt(x, y, CONNECTION_ROW_RIGHT, entries);
+    }
+
+    private static int listRowAt(int x, int y, int right, NBTTagList entries) {
+        if (x < ROW_LEFT || x >= right || y < ROW_TOP) {
+            return -1;
+        }
+        int offset = y - ROW_TOP;
+        int index = offset / ROW_STEP;
+        return index < entries.tagCount() && offset % ROW_STEP < ROW_HEIGHT ? index : -1;
     }
 
     @Override
@@ -381,14 +471,12 @@ final class TransmitterScreen extends GuiContainer {
                 centered(I18n.format(KEY + empty),
                         8, 69, 160, SECONDARY);
             }
+            int x = mouseX - guiLeft;
+            int y = mouseY - guiTop;
             if (page == Page.CONNECTIONS) {
-                for (int i = 0; i < entries.tagCount(); i++) {
-                    NBTTagCompound entry = entries.getCompoundTagAt(i);
-                    BlockPos target = BlockPos.fromLong(entry.getLong("Target"));
-                    int y = 46 + i * 15;
-                    String coords = target.getX() + ", " + target.getY() + ", " + target.getZ();
-                    fontRenderer.drawString(fontRenderer.trimStringToWidth(coords, 102), 12, y, TEXT);
-                }
+                drawConnectionRows(entries, x, y);
+            } else {
+                drawBandRows(data, entries, x, y);
             }
             if (data.getInteger("Kind") == page.ordinal()) {
                 String pages = (data.getInteger("Page") + 1) + "/" + data.getInteger("Pages");
@@ -419,7 +507,50 @@ final class TransmitterScreen extends GuiContainer {
     }
 
     private static String capacityLabel(int count) {
+        if (count < 0) {
+            return "--";
+        }
         return count == Integer.MAX_VALUE ? "\u221E" : Integer.toString(count);
+    }
+
+    private void drawConnectionRows(NBTTagList entries, int mouseX, int mouseY) {
+        int hovered = connectionRowAt(mouseX, mouseY, entries);
+        for (int i = 0; i < entries.tagCount(); i++) {
+            NBTTagCompound entry = entries.getCompoundTagAt(i);
+            TransmitterTarget target = TransmitterTarget.read(entry, "Target");
+            if (target == null) {
+                continue;
+            }
+            int y = ROW_TOP + i * ROW_STEP;
+            if (i == hovered) {
+                drawRect(ROW_LEFT, y, CONNECTION_ROW_RIGHT, y + ROW_HEIGHT, ROW_HOVER);
+            }
+            ItemStack stack = new ItemStack(entry.getCompoundTag("Item"));
+            String name = stack.isEmpty() ? coordinates(target.pos) : stack.getDisplayName();
+            fontRenderer.drawString(fontRenderer.trimStringToWidth(name, CONNECTION_ROW_RIGHT - ROW_TEXT_X - 2),
+                    ROW_TEXT_X, y + 3, TEXT);
+        }
+    }
+
+    private void drawBandRows(NBTTagCompound data, NBTTagList entries, int mouseX, int mouseY) {
+        int hovered = listRowAt(mouseX, mouseY, BAND_ROW_RIGHT, entries);
+        for (int i = 0; i < entries.tagCount(); i++) {
+            NBTTagCompound entry = entries.getCompoundTagAt(i);
+            int y = ROW_TOP + i * ROW_STEP;
+            boolean selected = data.hasUniqueId("Band") && data.getUniqueId("Band").equals(entry.getUniqueId("Band"));
+            if (selected) {
+                drawRect(ROW_LEFT, y, BAND_ROW_RIGHT, y + ROW_HEIGHT, ROW_SELECTED);
+                drawRect(ROW_LEFT, y, ROW_LEFT + 2, y + ROW_HEIGHT, 0xFF564583);
+            } else if (i == hovered) {
+                drawRect(ROW_LEFT, y, BAND_ROW_RIGHT, y + ROW_HEIGHT, ROW_HOVER);
+            }
+            int remaining = entry.hasKey("Remaining", 3) ? entry.getInteger("Remaining") : -1;
+            String label = remaining >= 0 ? "[" + remaining + "]" : "[--]";
+            int labelX = BAND_ROW_RIGHT - 4 - fontRenderer.getStringWidth(label);
+            String name = fontRenderer.trimStringToWidth(entry.getString("Name"), Math.max(0, labelX - ROW_TEXT_X - 5));
+            fontRenderer.drawString(name, ROW_TEXT_X, y + 3, selected ? ACCENT : TEXT);
+            fontRenderer.drawString(label, labelX, y + 3, SECONDARY);
+        }
     }
 
     private void label(String key, int x, int y) {
@@ -458,8 +589,9 @@ final class TransmitterScreen extends GuiContainer {
             drawRect(x + 1, y + height - 2, x + width - 1, y + height - 1,
                     selected ? 0xFF9279B6 : 0xFFA4A6BA);
             int textColor = enabled ? (selected ? ACCENT : TEXT) : 0x898BA1;
+            int textY = y + (height - 8) / 2 + 1;
             int textX = x + (width - mc.fontRenderer.getStringWidth(displayString)) / 2;
-            mc.fontRenderer.drawString(displayString, textX, y + (height - 8) / 2 + 1, textColor);
+            mc.fontRenderer.drawString(displayString, textX, textY, textColor);
         }
     }
 }

@@ -11,6 +11,11 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
+import appeng.api.networking.IGridNode;
+import appeng.api.parts.IPartHost;
+import appeng.api.util.AEPartLocation;
+import appeng.api.util.DimensionalCoord;
+import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.World;
@@ -27,38 +32,8 @@ import net.minecraftforge.fml.common.gameevent.TickEvent;
 public final class TransmitterDiscovery {
 
     private static final Map<WorldServer, Map<Long, Set<WirelessTransmitterTile>>> CHUNKS = new IdentityHashMap<>();
-    private static long serverTick;
-    private static int automaticEdits;
 
     private TransmitterDiscovery() {
-    }
-
-    @SubscribeEvent
-    public static void onServerTick(TickEvent.ServerTickEvent event) {
-        if (event.phase == TickEvent.Phase.START) {
-            serverTick++;
-            automaticEdits = 0;
-        }
-    }
-
-    static long getServerTick() {
-        return serverTick;
-    }
-
-    static boolean hasAutomaticEditBudget() {
-        return remainingAutomaticEdits() > 0;
-    }
-
-    static int remainingAutomaticEdits() {
-        return TransmitterConfig.maxEditsPerTick() - automaticEdits;
-    }
-
-    static boolean tryReserveAutomaticEdit() {
-        if (!hasAutomaticEditBudget()) {
-            return false;
-        }
-        automaticEdits++;
-        return true;
     }
 
     static void register(WirelessTransmitterTile tile) {
@@ -99,30 +74,50 @@ public final class TransmitterDiscovery {
         }
     }
 
-    static void deviceChanged(World world, BlockPos pos, boolean recovering) {
+    static void deviceChanged(World world, BlockPos pos) {
         Set<WirelessTransmitterTile> nearby = emitters(world, pos.getX() >> 4, pos.getZ() >> 4);
         if (nearby == null) {
             return;
         }
 
-        if (!world.isBlockLoaded(pos) || !TransmitterLinks.isDiscoverable(world.getTileEntity(pos))) {
+        if (!world.isBlockLoaded(pos)) {
             return;
         }
+        TransmitterTarget.forEachCandidate(world.getTileEntity(pos),
+                (target, manualOnly) -> targetChanged(nearby, target, manualOnly));
+    }
 
+    static void partNodeChanged(IGridNode node) {
+        DimensionalCoord location = node.getGridBlock().getLocation();
+        World world = location.getWorld();
+        BlockPos pos = location.getPos();
+        Set<WirelessTransmitterTile> nearby = emitters(world, pos.getX() >> 4, pos.getZ() >> 4);
+        if (nearby == null || !world.isBlockLoaded(pos)) {
+            return;
+        }
+        TileEntity device = world.getTileEntity(pos);
+        TransmitterTarget.forEachCandidate(device, (target, manualOnly) -> {
+            if ((target.isPart() || target.isCable()) && target.node(device) == node) {
+                targetChanged(nearby, target, manualOnly);
+            }
+        });
+    }
+
+    private static void targetChanged(Set<WirelessTransmitterTile> nearby, TransmitterTarget target, boolean manualOnly) {
         WirelessTransmitterTile best = null;
         boolean bestOnline = false;
         double bestDistance = Double.MAX_VALUE;
         for (WirelessTransmitterTile tile : nearby) {
-            if (tile.isInvalid() || tile.isWaitingForBand() || !tile.links().inRange(pos)) {
+            if (tile.isInvalid() || tile.isWaitingForBand() || !tile.links().inRange(target.pos)) {
                 continue;
             }
 
-            boolean saved = tile.links().hasTarget(pos);
-            if (!saved && !tile.isAutomatic()) {
+            boolean saved = tile.links().hasTarget(target);
+            if (manualOnly ? !tile.links().isManual(target) : !saved && !tile.isAutomatic()) {
                 continue;
             }
             boolean online = tile.isInputOnline();
-            double distance = tile.getPos().distanceSq(pos);
+            double distance = tile.getPos().distanceSq(target.pos);
             if (best == null || (online == bestOnline ? distance < bestDistance : online)) {
                 best = tile;
                 bestOnline = online;
@@ -130,7 +125,7 @@ public final class TransmitterDiscovery {
             }
         }
         if (best != null) {
-            best.links().queueNewTarget(pos, recovering && !best.links().hasTarget(pos));
+            best.links().queueNewTarget(target);
         }
     }
 
@@ -144,7 +139,7 @@ public final class TransmitterDiscovery {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void placed(BlockEvent.EntityPlaceEvent event) {
-        deviceChanged(event.getWorld(), event.getPos(), false);
+        deviceChanged(event.getWorld(), event.getPos());
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -152,7 +147,46 @@ public final class TransmitterDiscovery {
         BlockPos pos = event.getPos();
         Set<WirelessTransmitterTile> nearby = emitters(event.getWorld(), pos.getX() >> 4, pos.getZ() >> 4);
         if (nearby != null) {
-            nearby.forEach(tile -> tile.links().disconnect(pos));
+            TransmitterTarget block = TransmitterTarget.block(pos);
+            TransmitterTarget cable = TransmitterTarget.cable(pos);
+            nearby.forEach(tile -> {
+                tile.links().disconnect(block);
+                tile.links().disconnect(cable);
+            });
+        }
+    }
+
+    public static void partHostRemoved(TileEntity host) {
+        BlockPos pos = host.getPos();
+        Set<WirelessTransmitterTile> nearby = emitters(host.getWorld(), pos.getX() >> 4, pos.getZ() >> 4);
+        if (nearby == null || !(host instanceof IPartHost)) {
+            return;
+        }
+        IPartHost partHost = (IPartHost) host;
+        if (TransmitterTarget.hasCenter(host)) {
+            TransmitterTarget cable = TransmitterTarget.cable(pos);
+            nearby.forEach(tile -> tile.links().disconnect(cable));
+        }
+        for (AEPartLocation side : AEPartLocation.SIDE_LOCATIONS) {
+            if (partHost.getPart(side) != null) {
+                TransmitterTarget target = new TransmitterTarget(pos, side);
+                nearby.forEach(tile -> tile.links().disconnect(target));
+            }
+        }
+    }
+
+    public static void partRemoved(TileEntity host, AEPartLocation side) {
+        BlockPos pos = host.getPos();
+        World world = host.getWorld();
+        if (side == AEPartLocation.INTERNAL) {
+            deviceChanged(world, pos);
+            return;
+        }
+
+        Set<WirelessTransmitterTile> nearby = emitters(world, pos.getX() >> 4, pos.getZ() >> 4);
+        if (nearby != null) {
+            TransmitterTarget target = new TransmitterTarget(pos, side);
+            nearby.forEach(tile -> tile.links().disconnect(target));
         }
     }
 
@@ -179,11 +213,12 @@ public final class TransmitterDiscovery {
     @SubscribeEvent
     public static void worldUnloaded(WorldEvent.Unload event) {
         if (event.getWorld() instanceof WorldServer) {
-            Map<Long, Set<WirelessTransmitterTile>> unloaded = CHUNKS.remove(event.getWorld());
+            WorldServer world = (WorldServer) event.getWorld();
+            Map<Long, Set<WirelessTransmitterTile>> unloaded = CHUNKS.remove(world);
             if (unloaded != null) {
                 unloaded.values().forEach(tiles -> tiles.forEach(WirelessTransmitterTile::unregisterBandReceiver));
             }
-            TransmitterConnections.clear((WorldServer) event.getWorld());
+            TransmitterConnections.clear(world);
         }
     }
 }

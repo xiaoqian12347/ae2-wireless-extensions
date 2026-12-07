@@ -5,7 +5,9 @@
 
 package com.xiaoqian.mewireless;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 
@@ -77,9 +79,9 @@ public final class TransmitterPackets {
         channel.sendToServer(new Request(window, id == null ? CLEAR : BAND, data));
     }
 
-    static void disconnect(int window, BlockPos pos) {
+    static void disconnect(int window, TransmitterTarget target) {
         NBTTagCompound data = new NBTTagCompound();
-        data.setLong("Target", pos.toLong());
+        target.write(data, "Target");
         channel.sendToServer(new Request(window, DISCONNECT, data));
     }
 
@@ -161,8 +163,12 @@ public final class TransmitterPackets {
         NBTTagCompound response = overlayHeader(player.dimension, origin, true, card);
         response.setInteger("Radius", radius);
         NBTTagList targets = new NBTTagList();
-        for (BlockPos target : tile.links().getConnectedTargets()) {
-            targets.appendTag(new NBTTagLong(target.toLong()));
+        Set<BlockPos> positions = new HashSet<>();
+        for (TransmitterTarget target : tile.links().getConnectedTargets()) {
+            if (!positions.add(target.pos)) {
+                continue;
+            }
+            targets.appendTag(new NBTTagLong(target.pos.toLong()));
             if (targets.tagCount() == MAX_OVERLAY_LINKS) {
                 break;
             }
@@ -289,8 +295,9 @@ public final class TransmitterPackets {
                         menu.selectBand(null);
                         break;
                     case DISCONNECT:
-                        if (message.data.hasKey("Target", 4)) {
-                            menu.disconnect(BlockPos.fromLong(message.data.getLong("Target")));
+                        TransmitterTarget target = TransmitterTarget.read(message.data, "Target");
+                        if (target != null) {
+                            menu.disconnect(target);
                         }
                         break;
                     default:

@@ -182,9 +182,9 @@ final class TransmitterContainer extends Container {
         }
     }
 
-    void disconnect(BlockPos pos) {
+    void disconnect(TransmitterTarget target) {
         if (tile != null && tile.canEdit(viewer)) {
-            tile.links().disconnect(pos);
+            tile.links().disconnect(target);
             sendSnapshot();
         }
     }
@@ -206,12 +206,9 @@ final class TransmitterContainer extends Container {
         data.setBoolean("YmSupported", YmBands.isAvailable());
         data.setBoolean("Editable", tile.canEdit(viewer));
         data.setBoolean("Online", tile.isInputOnline());
-        int capacity = tile.getInputCapacity();
-        int used = tile.getUsedChannels();
-        data.setInteger("Capacity", capacity);
-        data.setInteger("Used", used);
-        data.setInteger("Remaining", tile.getRemainingChannels(capacity, used));
+        int inputCapacity = tile.getInputCapacity();
         UUID selected = tile.getBandId();
+        writeChannelSnapshot(data, inputCapacity);
         if (selected != null) {
             data.setUniqueId("Band", selected);
             data.setString("BandName", limitName(tile.getBandName()));
@@ -231,18 +228,24 @@ final class TransmitterContainer extends Container {
                 NBTTagCompound row = new NBTTagCompound();
                 row.setUniqueId("Band", band.id);
                 row.setString("Name", limitName(band.name));
+                row.setInteger("Remaining", band.surplusChannels());
                 rows.appendTag(row);
             }
         } else if (view == TransmitterPackets.CONNECTIONS) {
             int start = pageStart(data, tile.links().getConnectedTargets().size());
-            Iterator<BlockPos> targets = tile.links().getConnectedTargets().iterator();
+            Iterator<TransmitterTarget> targets = tile.links().getConnectedTargets().iterator();
             for (int i = 0; i < start && targets.hasNext(); i++) {
                 targets.next();
             }
             for (int i = 0; i < TransmitterPackets.ROWS && targets.hasNext(); i++) {
-                BlockPos target = targets.next();
+                TransmitterTarget target = targets.next();
                 NBTTagCompound row = new NBTTagCompound();
-                row.setLong("Target", target.toLong());
+                target.write(row, "Target");
+                ItemStack stack = target.getItemStack(tile.getWorld());
+                if (!stack.isEmpty()) {
+                    row.setTag("Item", stack.writeToNBT(new NBTTagCompound()));
+                }
+                row.setInteger("Used", tile.links().getUsedChannels(target));
                 rows.appendTag(row);
             }
         }
@@ -252,6 +255,14 @@ final class TransmitterContainer extends Container {
             snapshot = data;
             TransmitterPackets.sync((EntityPlayerMP) viewer, windowId, data);
         }
+    }
+
+    private void writeChannelSnapshot(NBTTagCompound data, int inputCapacity) {
+        data.setInteger("InputCapacity", inputCapacity);
+        WirelessTransmitterTile.DisplayChannels channels = tile.getDisplayChannels();
+        data.setInteger("Capacity", channels.capacity);
+        data.setInteger("Used", channels.used);
+        data.setInteger("Remaining", channels.remaining);
     }
 
     private int pageStart(NBTTagCompound data, int total) {

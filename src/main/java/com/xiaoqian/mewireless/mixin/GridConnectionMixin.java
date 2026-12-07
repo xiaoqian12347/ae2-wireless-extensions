@@ -23,7 +23,7 @@ abstract class GridConnectionMixin {
     private int lastUsedChannels;
 
     @Inject(method = "canSupportMoreChannels", at = @At("RETURN"), cancellable = true)
-    private void meWireless$limitWirelessInput(CallbackInfoReturnable<Boolean> result) {
+    private void meWireless$limitWirelessChannels(CallbackInfoReturnable<Boolean> result) {
         if (!result.getReturnValueZ()) {
             return;
         }

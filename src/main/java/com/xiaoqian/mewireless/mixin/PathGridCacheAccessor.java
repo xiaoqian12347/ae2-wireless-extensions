@@ -5,6 +5,9 @@
 
 package com.xiaoqian.mewireless.mixin;
 
+import java.util.Set;
+
+import appeng.api.networking.IGridNode;
 import appeng.me.cache.PathGridCache;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
@@ -14,4 +17,10 @@ public interface PathGridCacheAccessor {
 
     @Accessor("updateNetwork")
     boolean ae2WirelessExtensions$isRepathPending();
+
+    @Accessor("booting")
+    boolean ae2WirelessExtensions$isBooting();
+
+    @Accessor("requireChannels")
+    Set<IGridNode> ae2WirelessExtensions$getRequiredNodes();
 }

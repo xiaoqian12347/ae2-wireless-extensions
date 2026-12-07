@@ -14,7 +14,6 @@ import appeng.api.networking.GridFlags;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridConnection;
 import appeng.api.networking.IGridNode;
-import appeng.api.networking.pathing.ControllerState;
 import appeng.api.networking.pathing.IPathingGrid;
 import appeng.api.util.AECableType;
 import appeng.api.util.AEPartLocation;
@@ -35,7 +34,19 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
     static final int DEFAULT_RADIUS = 7;
     static final int DEFAULT_CHANNELS = 32;
     private static final int CHANNEL_EDIT_DELAY = 5;
-    private static final int STARTUP_RESTORE_WINDOW = 60;
+    private static final DisplayChannels UNKNOWN_CHANNELS = new DisplayChannels(-1, -1, -1);
+
+    static final class DisplayChannels {
+        final int capacity;
+        final int used;
+        final int remaining;
+
+        DisplayChannels(int capacity, int used, int remaining) {
+            this.capacity = capacity;
+            this.used = used;
+            this.remaining = remaining;
+        }
+    }
 
     private final TransmitterLinks links = new TransmitterLinks(this);
     private int radius = Math.min(DEFAULT_RADIUS, TransmitterConfig.maxRadius());
@@ -50,9 +61,9 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
     private IGridConnection bandInput;
     private YmBands.Receiver bandReceiver;
     private int bandCapacity;
+    private DisplayChannels wiredDisplay = UNKNOWN_CHANNELS;
     private boolean inputOnline;
     private long nextScan;
-    private long startupRestoreUntil = -1;
     private boolean discoveryPending;
     private long nextManualScan;
 
@@ -135,33 +146,23 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         markDirty();
     }
 
-    private void applyChannelChange(long now) {
-        int previous = getAppliedChannelLimit();
-        int requested = getRequestedChannels();
-        IGridNode node = getActionableNode();
-        IGrid grid = node == null ? null : node.getGrid();
+    private void applyChannelChange() {
+        int previous = appliedRequestedChannels;
+        appliedRequestedChannels = requestedChannels;
+        applyChannelChangeAt = -1;
+        links.retrySavedTargets();
 
         if (requestedChannels == 0) {
             links.clearRuntime();
             disconnectBand();
-        } else if (requested < previous && grid != null) {
-            if (TransmitterGridCache.isRouting(grid)) {
-                return;
-            }
-            if (links.trimOne(requested)) {
-                applyChannelChangeAt = now + 2;
-                return;
+        } else if (appliedRequestedChannels != previous) {
+            IGridNode input = getActionableNode();
+            IGrid grid = input == null ? null : input.getGrid();
+            if (grid != null) {
+                grid.<IPathingGrid>getCache(IPathingGrid.class).repath();
             }
         }
-
-        appliedRequestedChannels = requestedChannels;
-        applyChannelChangeAt = -1;
-        if (bandInput != null && grid != null && requested > previous) {
-            grid.<IPathingGrid>getCache(IPathingGrid.class).repath();
-        }
-        if (requested != previous) {
-            nextScan = 0;
-        }
+        scheduleDiscovery();
     }
 
     void setAutomatic(boolean automatic) {
@@ -204,7 +205,7 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
     }
 
     private void applyBandSelection(@Nullable YmBands.Band band, @Nullable UUID user) {
-        finishStartupRestore();
+        wiredDisplay = UNKNOWN_CHANNELS;
         disconnectBand();
         if (band != null) {
             TransmitterLinks.destroy(getWiredInput());
@@ -238,9 +239,6 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         TransmitterDiscovery.register(this);
         discoveryPending = true;
         nextScan = world.getTotalWorldTime() + Math.floorMod(pos.hashCode(), 20);
-        if (!world.isRemote) {
-            startSavedRestore();
-        }
     }
 
     @Override
@@ -265,18 +263,10 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
             nextScan = time + 20;
             updateBandInput();
             boolean online = isInputOnline();
-            if (online || !isInputRouting()) {
-                if (inputOnline && !online) {
-                    links.clearRuntime();
-                }
-                if (online && !inputOnline) {
-                    discoveryPending = true;
-                    if (bandId != null) {
-                        startSavedRestore();
-                    }
-                }
-                inputOnline = online;
+            if (online && !inputOnline) {
+                discoveryPending = true;
             }
+            inputOnline = online;
             boolean discover = online && automatic && discoveryPending;
             if (discover) {
                 discoveryPending = false;
@@ -286,52 +276,14 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
             }
         }
         if (applyChannelChangeAt >= 0 && time >= applyChannelChangeAt) {
-            applyChannelChange(time);
+            applyChannelChange();
         }
-        if (applyChannelChangeAt < 0 && !isWaitingForBand() && !scheduleStartupRestore(time)) {
-            finishStartupRestore();
-            links.queueConnections(serverWorld);
+        if (links.hasOutput() && !isInputOnline()) {
+            links.clearRuntime();
         }
-    }
-
-    private boolean scheduleStartupRestore(long time) {
-        if (startupRestoreUntil < 0 || appliedRequestedChannels < 2) {
-            return false;
+        if (applyChannelChangeAt < 0 && !isWaitingForBand()) {
+            links.queueConnections();
         }
-        IGridNode input = startupInput();
-        IGrid grid = input == null ? null : input.getGrid();
-        if (grid == null) {
-            return bandId != null || time <= startupRestoreUntil || isInputRouting();
-        }
-        if (TransmitterGridCache.isReadyForRestore(grid)) {
-            TransmitterConnections.requestRestore(this);
-        }
-        return true;
-    }
-
-    @Nullable
-    IGridNode startupInput() {
-        return startupRestoreUntil >= 0 && !isInvalid() && applyChannelChangeAt < 0
-                && isInputOnline() ? getActionableNode() : null;
-    }
-
-    private void startSavedRestore() {
-        if (TransmitterRestore.maxBatchTargets() >= 2 && links.hasStartupTargets()) {
-            startupRestoreUntil = world.getTotalWorldTime() + STARTUP_RESTORE_WINDOW;
-        }
-    }
-
-    void finishStartupRestore() {
-        startupRestoreUntil = -1;
-    }
-
-    @Nullable
-    private IGridConnection routedBandInput(IGridNode input) {
-        if (bandInput == null || !TransmitterLinks.isLive(input, bandInput)) {
-            return null;
-        }
-        YmBands.Band band = permittedBand();
-        return band != null && band.sender() == bandInput.getOtherSide(input) ? bandInput : null;
     }
 
     @Nullable
@@ -360,9 +312,7 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         IGridNode local = getActionableNode();
         IGridNode sender = band == null ? null : band.sender();
         IGrid senderGrid = sender == null ? null : sender.getGrid();
-        if (local == null || senderGrid == null || sender == local
-                || senderGrid.<IPathingGrid>getCache(IPathingGrid.class).getControllerState()
-                        != ControllerState.CONTROLLER_ONLINE) {
+        if (local == null || senderGrid == null || sender == local) {
             bandCapacity = 0;
             disconnectBand();
             return;
@@ -384,8 +334,6 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
             bandInput = TransmitterLinks.connect(local, sender);
             if (bandInput != null) {
                 registerBandReceiver(band);
-                startSavedRestore();
-                TransmitterGridCache.awaitRouting(local.getGrid());
             }
         }
     }
@@ -426,16 +374,13 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         return null;
     }
 
-    private boolean isInputRouting() {
-        IGridConnection input = bandId == null ? getWiredInput() : bandInput;
-        IGridNode node = getActionableNode();
-        IGrid grid = node == null ? null : node.getGrid();
-        return input != null && grid != null && TransmitterLinks.isLive(node, input)
-                && TransmitterGridCache.isRouting(grid);
+    @Nullable
+    IGridConnection getInputConnection() {
+        return bandId == null ? getWiredInput() : bandInput;
     }
 
     boolean isInputOnline() {
-        if (!getProxy().isActive()) {
+        if (!getProxy().isPowered()) {
             return false;
         }
         if (bandId == null) {
@@ -451,59 +396,56 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         if (bandId != null) {
             return bandCapacity;
         }
-        if (!isInputOnline()) {
+        if (!getProxy().isPowered()) {
             return 0;
         }
         IGridConnection input = getWiredInput();
-        IGridNode node = getActionableNode();
-        return input.getOtherSide(node).hasFlag(GridFlags.DENSE_CAPACITY)
+        if (input == null) {
+            return 0;
+        }
+        IGridNode wiredNode = input.getOtherSide(getActionableNode());
+        return wiredNode.hasFlag(GridFlags.DENSE_CAPACITY)
                 ? AEConfig.instance().getDenseChannelCapacity() : AEConfig.instance().getNormalChannelCapacity();
     }
 
-    @Nullable
-    TransmitterChannelPath findInputPath(IGrid grid) {
-        IGridNode node = getActionableNode();
-        if (node == null || node.getGrid() != grid
-                || grid.<IPathingGrid>getCache(IPathingGrid.class).getControllerState() != ControllerState.CONTROLLER_ONLINE) {
-            return null;
-        }
-        IGridConnection input = bandId == null ? getWiredInput() : routedBandInput(node);
-        return input == null ? null : TransmitterChannelPath.find(node, grid, input);
-    }
-
-    int getWiredRemaining(IGrid grid, @Nullable TransmitterChannelPath path, int used) {
-        ControllerState state = grid.<IPathingGrid>getCache(IPathingGrid.class).getControllerState();
-        if (state == ControllerState.NO_CONTROLLER) {
-            return Math.max(0, AEConfig.instance().getNormalChannelCapacity() - used);
-        }
-        return path == null ? 0 : path.remaining();
-    }
-
-    int getRemainingChannels(int capacity, int used) {
-        int localRemaining = capacity == Integer.MAX_VALUE ? capacity : Math.max(0, capacity - used);
-        if (bandId != null || localRemaining == 0) {
-            return localRemaining;
-        }
-        IGridNode node = getActionableNode();
-        IGrid grid = node == null ? null : node.getGrid();
-        if (grid == null || !TransmitterGridCache.isReadyForRestore(grid)) {
+    int getDisplayInputCapacity() {
+        int capacity = getInputCapacity();
+        if (capacity == 0) {
             return 0;
         }
-        return Math.min(localRemaining, getWiredRemaining(grid, findInputPath(grid), used));
+        return TransmitterCapacity.displayInputCapacity(getActionableNode(), getInputConnection(), capacity, getUsedChannels());
+    }
+
+    DisplayChannels getDisplayChannels() {
+        int capacity = getDisplayInputCapacity();
+        if (capacity < 0) {
+            return wiredDisplay;
+        }
+        int used = getUsedChannels();
+        DisplayChannels display = new DisplayChannels(capacity, used,
+            Math.max(0, Math.min(getAppliedChannelLimit(), capacity) - used));
+        wiredDisplay = display;
+        return display;
     }
 
     int getUsedChannels() {
-        IGridConnection input = bandId == null ? getWiredInput() : bandInput;
-        return input != null && isInputOnline() ? input.getUsedChannels() : 0;
+        return links.getUsedChannels();
+    }
+
+    int limitWirelessConnectionCapacity(IGridConnection connection, int capacity) {
+        return isWirelessChannelConnection(connection) ? Math.min(capacity, getAppliedChannelLimit()) : capacity;
     }
 
     public boolean isAtWirelessChannelLimit(IGridConnection connection, int pendingChannels) {
-        return connection == bandInput && pendingChannels >= getAppliedChannelLimit()
-                || links.isOutputBridge(connection) && pendingChannels >= appliedRequestedChannels;
+        return isWirelessChannelConnection(connection) && pendingChannels >= getAppliedChannelLimit();
+    }
+
+    private boolean isWirelessChannelConnection(IGridConnection connection) {
+        return links.isOutputBridge(connection) || connection == bandInput;
     }
 
     private void clearRuntime() {
-        finishStartupRestore();
+        wiredDisplay = UNKNOWN_CHANNELS;
         bandCapacity = 0;
         disconnectBand();
         links.clearRuntime();
@@ -527,6 +469,7 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
     @Override
     public void readFromNBT(NBTTagCompound nbt) {
         super.readFromNBT(nbt);
+        wiredDisplay = UNKNOWN_CHANNELS;
         int savedRadius = nbt.hasKey("BlockRadius") ? nbt.getInteger("BlockRadius") : DEFAULT_RADIUS;
         radius = MathHelper.clamp(savedRadius, MIN_RADIUS, TransmitterConfig.maxRadius());
         requestedChannels = nbt.hasKey("RequestedChannels")

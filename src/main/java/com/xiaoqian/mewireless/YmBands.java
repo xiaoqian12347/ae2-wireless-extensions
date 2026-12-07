@@ -65,6 +65,16 @@ final class YmBands {
             return tile == null ? null : ((IActionHost) tile).getActionableNode();
         }
 
+        int surplusChannels() {
+            try {
+                TileEntity tile = senderTile();
+                Object remaining = tile == null ? null : call(tile, "getSurplusChannels");
+                return remaining instanceof Integer ? (Integer) remaining : -1;
+            } catch (IllegalStateException e) {
+                return -1;
+            }
+        }
+
         @Nullable
         private TileEntity senderTile() {
             Object endpoint = call(network, "getSendPos");

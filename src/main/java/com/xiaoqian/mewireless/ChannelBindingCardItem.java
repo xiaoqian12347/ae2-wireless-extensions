@@ -11,7 +11,6 @@ import appeng.api.implementations.parts.IPartCable;
 import appeng.api.parts.IPartHost;
 import appeng.api.parts.SelectedPart;
 import appeng.api.util.AEPartLocation;
-
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -82,19 +81,28 @@ final class ChannelBindingCardItem extends Item {
                 TileEntity emitter = world.getTileEntity(emitterPos);
                 if (emitter instanceof WirelessTransmitterTile
                         && ((WirelessTransmitterTile) emitter).canEdit(player)) {
-                    TransmitterLinks links = ((WirelessTransmitterTile) emitter).links();
-                    if (tile instanceof IPartHost) {
-                        SelectedPart hit = ((IPartHost) tile).selectPart(new Vec3d(hitX, hitY, hitZ));
-                        linked = hit != null && hit.side == AEPartLocation.INTERNAL && hit.part instanceof IPartCable
-                                && links.toggle(target, true);
-                    } else {
-                        linked = links.toggle(target, false);
-                    }
+                    TransmitterTarget selected = selectTarget(target, tile, hitX, hitY, hitZ);
+                    linked = selected != null && ((WirelessTransmitterTile) emitter).links().toggle(selected);
                 }
             }
             message(player, linked ? "updated" : "invalid");
         }
         return EnumActionResult.SUCCESS;
+    }
+
+    @Nullable
+    private static TransmitterTarget selectTarget(BlockPos pos, TileEntity tile, float hitX, float hitY, float hitZ) {
+        if (tile instanceof IPartHost) {
+            SelectedPart hit = ((IPartHost) tile).selectPart(new Vec3d(hitX, hitY, hitZ));
+            if (hit == null || hit.part == null) {
+                return null;
+            }
+            if (hit.side == AEPartLocation.INTERNAL) {
+                return hit.part instanceof IPartCable ? TransmitterTarget.cable(pos) : null;
+            }
+            return new TransmitterTarget(pos, hit.side);
+        }
+        return TransmitterTarget.block(pos);
     }
 
     private static void message(EntityPlayer player, String key, Object... args) {
