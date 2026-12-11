@@ -106,13 +106,13 @@ final class TransmitterContainer extends Container {
                 && !tile.isInvalid()
                 && player.world.isBlockLoaded(pos)
                 && player.world.getTileEntity(pos) == tile
-                && player.getDistanceSqToCenter(pos) <= 64.0;
+                && player.getDistanceSqToCenter(pos) <= 64.0
+                && tile.canEdit(player);
     }
 
     @Override
     public boolean enchantItem(EntityPlayer player, int id) {
-        if (tile == null || id < 0 || id >= Setting.ACTIONS.length || !canInteractWith(player)
-                || !tile.canEdit(player)) {
+        if (tile == null || id < 0 || id >= Setting.ACTIONS.length || !canInteractWith(player)) {
             return false;
         }
 
@@ -198,13 +198,12 @@ final class TransmitterContainer extends Container {
     }
 
     private void sendSnapshot() {
-        if (tile == null || !(viewer instanceof EntityPlayerMP)) {
+        if (tile == null || !(viewer instanceof EntityPlayerMP) || !canInteractWith(viewer)) {
             return;
         }
         NBTTagCompound data = new NBTTagCompound();
         data.setInteger("Kind", view);
         data.setBoolean("YmSupported", YmBands.isAvailable());
-        data.setBoolean("Editable", tile.canEdit(viewer));
         data.setBoolean("Online", tile.isInputOnline());
         int inputCapacity = tile.getInputCapacity();
         UUID selected = tile.getBandId();

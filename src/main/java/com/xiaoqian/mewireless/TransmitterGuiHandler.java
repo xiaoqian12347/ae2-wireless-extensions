@@ -26,7 +26,7 @@ public class TransmitterGuiHandler implements IGuiHandler {
         }
 
         TileEntity tile = world.getTileEntity(new BlockPos(x, y, z));
-        if (tile instanceof WirelessTransmitterTile) {
+        if (tile instanceof WirelessTransmitterTile && ((WirelessTransmitterTile) tile).canEdit(player)) {
             return new TransmitterContainer(player.inventory, (WirelessTransmitterTile) tile);
         }
         return null;

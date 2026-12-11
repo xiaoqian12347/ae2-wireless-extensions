@@ -1,12 +1,16 @@
-[{
-	"modid": "@{MOD_ID}",
-	"name": "@{MOD_NAME}",
-	"version": "@{MOD_VERSION}",
-	"mcversion": "1.12.2",
-	"description": "@{MOD_DESCRIPTION}",
-	"authorList": ["@{MOD_AUTHORS}"],
-	"credits": "@{MOD_CREDITS}",
-	"url": "@{MOD_URL}",
-	"updateJSON": "@{MOD_UPDATE_JSON}",
-	"logoFile": "@{MOD_LOGO_PATH}"
-}]
+[
+    {
+        "modid": "ae2_wireless_extensions",
+        "name": "AE2 Wireless Extensions",
+        "description": "Wireless ME networking for Applied Energistics 2, featuring automatic and manual device linking, channel management, and optional YM Additions integration.",
+        "version": "1.1.1",
+        "mcversion": "1.12.2",
+        "url": "https://github.com/xiaoqian12347/ae2-wireless-extensions",
+        "authorList": [
+            "xiaoqian"
+        ],
+        "credits": "",
+        "logoFile": "",
+        "updateJSON": ""
+    }
+]

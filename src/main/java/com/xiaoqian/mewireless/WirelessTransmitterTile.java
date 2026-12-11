@@ -10,15 +10,21 @@ import java.util.UUID;
 
 import javax.annotation.Nullable;
 
+import appeng.api.config.SecurityPermissions;
 import appeng.api.networking.GridFlags;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.IGridConnection;
 import appeng.api.networking.IGridNode;
 import appeng.api.networking.pathing.IPathingGrid;
+import appeng.api.networking.security.ISecurityGrid;
 import appeng.api.util.AECableType;
 import appeng.api.util.AEPartLocation;
+import appeng.api.util.DimensionalCoord;
 import appeng.core.AEConfig;
-import appeng.tile.grid.AENetworkTile;
+import appeng.me.GridAccessException;
+import appeng.tile.grid.AENetworkInvTile;
+import appeng.tile.inventory.AppEngInternalInventory;
+import appeng.util.inv.InvOperation;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
@@ -26,8 +32,9 @@ import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ITickable;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.WorldServer;
+import net.minecraftforge.items.IItemHandler;
 
-public final class WirelessTransmitterTile extends AENetworkTile implements ITickable {
+public final class WirelessTransmitterTile extends AENetworkInvTile implements ITickable {
 
     static final int MIN_RADIUS = 1;
     static final int MAX_CHANNELS = 999;
@@ -49,12 +56,12 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
     }
 
     private final TransmitterLinks links = new TransmitterLinks(this);
+    private final AppEngInternalInventory inventory = new AppEngInternalInventory(this, 0);
     private int radius = Math.min(DEFAULT_RADIUS, TransmitterConfig.maxRadius());
     private int requestedChannels = DEFAULT_CHANNELS;
     private int appliedRequestedChannels = DEFAULT_CHANNELS;
     private long applyChannelChangeAt = -1;
     private boolean automatic = true;
-    private UUID owner;
     private UUID bandId;
     private UUID bandUser;
     private String bandName = "";
@@ -71,6 +78,20 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         getProxy().setFlags(GridFlags.DENSE_CAPACITY);
         getProxy().setIdlePowerUsage(1.0);
         applyInputSides();
+    }
+
+    @Override
+    public IItemHandler getInternalInventory() {
+        return inventory;
+    }
+
+    @Override
+    public DimensionalCoord getLocation() {
+        return new DimensionalCoord(this);
+    }
+
+    @Override
+    public void onChangeInventory(IItemHandler inv, int slot, InvOperation operation, ItemStack removed, ItemStack added) {
     }
 
     int getRadius() {
@@ -94,14 +115,25 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
     }
 
     void setOwner(EntityPlayer player) {
-        owner = player.getUniqueID();
         getProxy().setOwner(player);
         markDirty();
     }
 
     boolean canEdit(EntityPlayer player) {
-        return world.isBlockModifiable(player, pos)
-                && (owner == null || owner.equals(player.getUniqueID()) || player.canUseCommand(2, ""));
+        if (!world.isBlockModifiable(player, pos)) {
+            return false;
+        }
+        if (player.canUseCommand(2, "")) {
+            return true;
+        }
+        try {
+            ISecurityGrid security = getProxy().getSecurity();
+            if (security.isAvailable()) {
+                return security.hasPermission(player, SecurityPermissions.BUILD);
+            }
+        } catch (GridAccessException ignored) {
+        }
+        return true;
     }
 
     void changeRadius(int delta) {
@@ -197,9 +229,6 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
             return false;
         }
 
-        if (owner == null) {
-            setOwner(player);
-        }
         applyBandSelection(band, id == null ? null : player.getUniqueID());
         return true;
     }
@@ -284,12 +313,6 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         if (applyChannelChangeAt < 0 && !isWaitingForBand()) {
             links.queueConnections();
         }
-    }
-
-    @Nullable
-    private YmBands.Band permittedBand() {
-        YmBands.Band band = bandId == null ? null : YmBands.get(world, bandId);
-        return band != null && band.permits(bandUser, world) ? band : null;
     }
 
     private void updateBandInput() {
@@ -477,9 +500,8 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         appliedRequestedChannels = requestedChannels;
         applyChannelChangeAt = -1;
         automatic = !nbt.hasKey("Automatic") || nbt.getBoolean("Automatic");
-        owner = nbt.hasUniqueId("Owner") ? nbt.getUniqueId("Owner") : null;
         bandId = nbt.hasUniqueId("Band") ? nbt.getUniqueId("Band") : null;
-        bandUser = nbt.hasUniqueId("BandUser") ? nbt.getUniqueId("BandUser") : owner;
+        bandUser = nbt.hasUniqueId("BandUser") ? nbt.getUniqueId("BandUser") : null;
         bandName = nbt.getString("BandName");
         links.read(nbt);
     }
@@ -491,9 +513,6 @@ public final class WirelessTransmitterTile extends AENetworkTile implements ITic
         nbt.setInteger("BlockRadius", radius);
         nbt.setInteger("RequestedChannels", requestedChannels);
         nbt.setBoolean("Automatic", automatic);
-        if (owner != null) {
-            nbt.setUniqueId("Owner", owner);
-        }
         if (bandId != null) {
             nbt.setUniqueId("Band", bandId);
             nbt.setString("BandName", bandName);

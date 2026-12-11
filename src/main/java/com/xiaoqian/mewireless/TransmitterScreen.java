@@ -137,20 +137,16 @@ final class TransmitterScreen extends GuiContainer {
         if (page == Page.MAIN) {
             int channels = menu.getRequestedChannels();
             NBTTagCompound data = menu.getSnapshot();
-            boolean editable = data.getBoolean("Editable");
             boolean band = data.hasUniqueId("Band");
-            clearBand.enabled = editable && band;
-            rescan.enabled = editable;
-            boolean canSubtract = editable && channels > 0;
-            boolean canAdd = editable && channels < Math.min(data.getInteger("InputCapacity"), WirelessTransmitterTile.MAX_CHANNELS);
+            clearBand.enabled = band;
+            boolean canSubtract = channels > 0;
+            boolean canAdd = channels < Math.min(data.getInteger("InputCapacity"), WirelessTransmitterTile.MAX_CHANNELS);
             settings.get(Setting.CHANNELS_MINUS_TEN).enabled = canSubtract;
             settings.get(Setting.CHANNELS_MINUS_ONE).enabled = canSubtract;
             settings.get(Setting.CHANNELS_PLUS_ONE).enabled = canAdd;
             settings.get(Setting.CHANNELS_PLUS_TEN).enabled = canAdd;
-            settings.get(Setting.RANGE_MINUS).enabled = editable && menu.getRadius() > WirelessTransmitterTile.MIN_RADIUS;
-            settings.get(Setting.RANGE_PLUS).enabled = editable && menu.getRadius() < menu.getMaxRadius();
-            settings.get(Setting.AUTOMATIC).enabled = editable;
-            settings.get(Setting.MANUAL).enabled = editable;
+            settings.get(Setting.RANGE_MINUS).enabled = menu.getRadius() > WirelessTransmitterTile.MIN_RADIUS;
+            settings.get(Setting.RANGE_PLUS).enabled = menu.getRadius() < menu.getMaxRadius();
             settings.get(Setting.AUTOMATIC).selected = menu.isAutomatic();
             settings.get(Setting.MANUAL).selected = !menu.isAutomatic();
         } else {
@@ -164,7 +160,6 @@ final class TransmitterScreen extends GuiContainer {
                     PanelButton button = rows[i];
                     button.visible = i < entries.tagCount()
                             && TransmitterTarget.read(entries.getCompoundTagAt(i), "Target") != null;
-                    button.enabled = data.getBoolean("Editable");
                 }
             }
         }
@@ -325,7 +320,7 @@ final class TransmitterScreen extends GuiContainer {
                 && mouseY >= guiTop + 22 && mouseY < guiTop + 38) {
             pendingPage = Page.BANDS;
         }
-        if (mouseButton == 0 && page == Page.BANDS && menu.getSnapshot().getBoolean("Editable")) {
+        if (mouseButton == 0 && page == Page.BANDS) {
             NBTTagList entries = getRows();
             int index = listRowAt(mouseX - guiLeft, mouseY - guiTop, BAND_ROW_RIGHT, entries);
             if (index >= 0) {

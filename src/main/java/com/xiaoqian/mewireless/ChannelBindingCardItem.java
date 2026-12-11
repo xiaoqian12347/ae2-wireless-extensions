@@ -56,8 +56,7 @@ final class ChannelBindingCardItem extends Item {
         ItemStack stack = player.getHeldItem(hand);
         TileEntity tile = world.getTileEntity(target);
         if (player.isSneaking() && tile instanceof WirelessTransmitterTile) {
-            if (!world.isRemote && ((WirelessTransmitterTile) tile).canEdit(player)
-                    && world.isBlockModifiable(player, target)) {
+            if (!world.isRemote && ((WirelessTransmitterTile) tile).canEdit(player)) {
                 NBTTagCompound tag = new NBTTagCompound();
                 tag.setInteger(DIMENSION, world.provider.getDimension());
                 tag.setLong(TRANSMITTER, target.toLong());
@@ -76,7 +75,7 @@ final class ChannelBindingCardItem extends Item {
             BlockPos emitterPos = BlockPos.fromLong(tag.getLong(TRANSMITTER));
             boolean linked = false;
             if (tag.getInteger(DIMENSION) == world.provider.getDimension() && world.isBlockLoaded(emitterPos)
-                    && world.isBlockModifiable(player, emitterPos) && world.isBlockModifiable(player, target)
+                    && world.isBlockModifiable(player, target)
                     && player.canPlayerEdit(target, side, stack)) {
                 TileEntity emitter = world.getTileEntity(emitterPos);
                 if (emitter instanceof WirelessTransmitterTile

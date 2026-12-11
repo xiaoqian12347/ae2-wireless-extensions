@@ -21,4 +21,4 @@
 .\gradlew.bat build
 ```
 
-发布文件为 `build/libs/ae2-wireless-extensions-1.1.0.jar`。
+发布文件为 `build/libs/ae2-wireless-extensions-1.1.1.jar`。

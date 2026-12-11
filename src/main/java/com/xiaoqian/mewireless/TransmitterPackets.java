@@ -116,7 +116,8 @@ public final class TransmitterPackets {
 
         TileEntity tile = player.getDistanceSqToCenter(origin) <= OVERLAY_DISTANCE_SQ
                 && player.world.isBlockLoaded(origin) ? player.world.getTileEntity(origin) : null;
-        if (tile instanceof WirelessTransmitterTile && !tile.isInvalid()) {
+        if (tile instanceof WirelessTransmitterTile && !tile.isInvalid()
+                && ((WirelessTransmitterTile) tile).canEdit(player)) {
             overlays.put(player, new OverlayWatch((WirelessTransmitterTile) tile));
         } else {
             overlays.remove(player);
@@ -144,7 +145,7 @@ public final class TransmitterPackets {
         WirelessTransmitterTile tile = watch.tile;
         BlockPos origin = tile.getPos();
         if (player.world != tile.getWorld() || tile.isInvalid() || !player.world.isBlockLoaded(origin)
-                || player.getDistanceSqToCenter(origin) > OVERLAY_DISTANCE_SQ) {
+                || player.getDistanceSqToCenter(origin) > OVERLAY_DISTANCE_SQ || !tile.canEdit(player)) {
             overlays.remove(player);
             if (player.world == tile.getWorld()) {
                 sync(player, OVERLAY_WINDOW, overlayHeader(player.dimension, origin, false, card));

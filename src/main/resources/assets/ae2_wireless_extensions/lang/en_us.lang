@@ -27,8 +27,8 @@ item.ae2_wireless_extensions.channel_binding_card.updated=Link updated
 item.ae2_wireless_extensions.channel_binding_card.invalid=Cannot link this target to the generator
 gui.ae2_wireless_extensions.transmitter.ym_unavailable=Compatible YM Additions not installed
 
-gui.ae2_wireless_extensions.transmitter.show_overlay=Show range and links
-gui.ae2_wireless_extensions.transmitter.hide_overlay=Hide range and links
+gui.ae2_wireless_extensions.transmitter.show_overlay=Show range
+gui.ae2_wireless_extensions.transmitter.hide_overlay=Hide range
 
 gui.ae2_wireless_extensions.transmitter.rescan_short=Scan
 gui.ae2_wireless_extensions.transmitter.connections_short=Links
@@ -36,9 +36,3 @@ gui.ae2_wireless_extensions.transmitter.rescan=Rescan nearby devices
 gui.ae2_wireless_extensions.transmitter.retry=Retry existing links
 gui.ae2_wireless_extensions.transmitter.rescan_queued=Rescanning nearby devices
 gui.ae2_wireless_extensions.transmitter.retry_queued=Retrying existing links
-gui.ae2_wireless_extensions.transmitter.side.down=Down
-gui.ae2_wireless_extensions.transmitter.side.up=Up
-gui.ae2_wireless_extensions.transmitter.side.north=North
-gui.ae2_wireless_extensions.transmitter.side.south=South
-gui.ae2_wireless_extensions.transmitter.side.west=West
-gui.ae2_wireless_extensions.transmitter.side.east=East

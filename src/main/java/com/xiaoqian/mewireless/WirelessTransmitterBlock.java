@@ -60,8 +60,11 @@ final class WirelessTransmitterBlock extends Block {
     public boolean onBlockActivated(World world, BlockPos pos, IBlockState state, EntityPlayer player,
                                     EnumHand hand, EnumFacing side, float hitX, float hitY, float hitZ) {
         if (!world.isRemote) {
-            player.openGui(MEWireless.instance, TransmitterGuiHandler.TRANSMITTER, world,
+            TileEntity tile = world.getTileEntity(pos);
+            if (tile instanceof WirelessTransmitterTile && ((WirelessTransmitterTile) tile).canEdit(player)) {
+                player.openGui(MEWireless.instance, TransmitterGuiHandler.TRANSMITTER, world,
                     pos.getX(), pos.getY(), pos.getZ());
+            }
         }
         return true;
     }
